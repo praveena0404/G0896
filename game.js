@@ -340,20 +340,75 @@
   }
 
   // Rendering
-  function drawGrid(w, hgt) {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+  function drawWorkshopBackground(w, hgt) {
+    // 1. Deep slate-blue workshop mat
+    const bgGrad = ctx.createRadialGradient(w * 0.5, hgt * 0.5, 40, w * 0.5, hgt * 0.5, Math.max(w, hgt) * 0.75);
+    bgGrad.addColorStop(0, '#161d29');
+    bgGrad.addColorStop(1, '#0c1017');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, hgt);
+
+    // 2. Fixed workshop workbench frame
+    const pad = 14;
+    ctx.strokeStyle = 'rgba(184, 139, 74, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(pad, pad, w - pad * 2, hgt - pad * 2);
+
+    // Corner brass registration brackets
+    const bLen = 18;
+    ctx.strokeStyle = 'rgba(245, 176, 65, 0.55)';
+    ctx.lineWidth = 2.5;
+    const corners = [
+      [pad, pad, 1, 1],
+      [w - pad, pad, -1, 1],
+      [pad, hgt - pad, 1, -1],
+      [w - pad, hgt - pad, -1, -1]
+    ];
+    corners.forEach(([cx, cy, sx, sy]) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + sx * bLen, cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + sy * bLen);
+      ctx.stroke();
+    });
+
+    // 3. Minor & Major Drafting Grid
+    const minor = 25;
+    const major = 100;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
     ctx.lineWidth = 1;
-    const step = 40;
     ctx.beginPath();
-    for (let x = 0; x < w; x += step) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, hgt);
+    for (let x = pad; x < w - pad; x += minor) {
+      ctx.moveTo(x, pad);
+      ctx.lineTo(x, hgt - pad);
     }
-    for (let y = 0; y < hgt; y += step) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
+    for (let y = pad; y < hgt - pad; y += minor) {
+      ctx.moveTo(pad, y);
+      ctx.lineTo(w - pad, y);
     }
     ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(184, 139, 74, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = pad; x < w - pad; x += major) {
+      ctx.moveTo(x, pad);
+      ctx.lineTo(x, hgt - pad);
+    }
+    for (let y = pad; y < hgt - pad; y += major) {
+      ctx.moveTo(pad, y);
+      ctx.lineTo(w - pad, y);
+    }
+    ctx.stroke();
+
+    // 4. Fixed Acoustic Workshop Watermark (bottom-left)
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.font = '700 13px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('HELIOACOUSTICA // BENCH-01 // 2D OPTICS & RESONANCE', pad + 14, hgt - pad - 12);
+    ctx.restore();
   }
 
   function drawSuns(w, hgt) {
@@ -600,7 +655,7 @@
     const { segments, reflections } = traceAllRays(w, hgt);
     updateChargingAndAudio(dt);
 
-    drawGrid(w, hgt);
+    drawWorkshopBackground(w, hgt);
     drawCollectorTracks(w, hgt);
     drawBaffles(w, hgt);
     drawRays(segments);
