@@ -30,12 +30,20 @@
   const notesBtn = document.getElementById('notes-btn');
   const closeNotesBtn = document.getElementById('close-notes-btn');
 
-  // State
-  let currentLevelIdx = 0;
+  // Centralized Game State Management
+  const gameState = {
+    player: { x: 0, y: 0, activeRigId: null },
+    mirrorAngles: {}, // rigId -> { angle, angularVelocity, friction }
+    collectorMovement: { simTime: 0, speedMultiplier: 1.0 },
+    progress: {
+      currentLevelIdx: 0,
+      completedLevels: new Set(),
+      levelCompleted: false
+    }
+  };
+
   let showGuides = true;
   let audioEnabled = true;
-  let levelCompleted = false;
-  let simTime = 0;
   let lastFrameTime = performance.now();
 
   let heliostats = [];
@@ -43,7 +51,6 @@
   let baffles = [];
   let suns = [];
 
-  let selectedRigId = null;
   let isDragging = false;
   let keysDown = new Set();
 
@@ -64,13 +71,14 @@
   }
 
   function loadLevel(idx) {
-    currentLevelIdx = (idx + window.WORKSHOP_LEVELS.length) % window.WORKSHOP_LEVELS.length;
-    const lvl = window.WORKSHOP_LEVELS[currentLevelIdx];
+    gameState.progress.currentLevelIdx =
+      (idx + window.WORKSHOP_LEVELS.length) % window.WORKSHOP_LEVELS.length;
+    const lvl = window.WORKSHOP_LEVELS[gameState.progress.currentLevelIdx];
 
     window.workshopAudio.stopAllVoices();
-    levelCompleted = false;
+    gameState.progress.levelCompleted = false;
     completeOverlay.classList.add('hidden');
-    simTime = 0;
+    gameState.collectorMovement.simTime = 0;
 
     levelNumberEl.textContent = lvl.code;
     levelTitleEl.textContent = lvl.title;
@@ -78,6 +86,14 @@
 
     suns = [lvl.sun, ...(lvl.extraSuns || [])].map((s) => ({ ...s }));
     heliostats = lvl.heliostats.map((h) => ({ ...h }));
+    gameState.mirrorAngles = {};
+    heliostats.forEach((h) => {
+      gameState.mirrorAngles[h.id] = {
+        angle: h.angle,
+        angularVelocity: 0,
+        friction: 0.86
+      };
+    });
     collectors = lvl.collectors.map((c) => ({
       ...c,
       charge: 0,
@@ -88,7 +104,7 @@
     }));
     baffles = (lvl.baffles || []).map((b) => ({ ...b }));
 
-    selectedRigId = heliostats.length > 0 ? heliostats[0].id : null;
+    gameState.player.activeRigId = heliostats.length > 0 ? heliostats[0].id : null;
     updateCollectorPills();
   }
 
@@ -161,21 +177,22 @@
     collectors.forEach((c) => {
       c.isLit = false;
       const m = c.motion;
+      const t = gameState.collectorMovement.simTime * gameState.collectorMovement.speedMultiplier;
       if (m.type === 'static') {
         c.x = m.x * w;
         c.y = m.y * hgt;
       } else if (m.type === 'linear') {
-        const t = 0.5 + 0.5 * Math.sin(simTime * m.speed * Math.PI);
-        c.x = (m.x1 + (m.x2 - m.x1) * t) * w;
-        c.y = (m.y1 + (m.y2 - m.y1) * t) * hgt;
+        const s = 0.5 + 0.5 * Math.sin(t * m.speed * Math.PI);
+        c.x = (m.x1 + (m.x2 - m.x1) * s) * w;
+        c.y = (m.y1 + (m.y2 - m.y1) * s) * hgt;
       } else if (m.type === 'pendulum') {
-        const theta = Math.sin(simTime * m.speed) * m.amplitude;
+        const theta = Math.sin(t * m.speed) * m.amplitude;
         const len = m.length * Math.min(w, hgt);
         c.x = m.cx * w + Math.sin(theta) * len;
         c.y = m.cy * hgt + Math.cos(theta) * len;
       } else if (m.type === 'orbit') {
-        c.x = (m.cx + Math.cos(simTime * m.speed) * m.rx) * w;
-        c.y = (m.cy + Math.sin(simTime * m.speed) * m.ry) * hgt;
+        c.x = (m.cx + Math.cos(t * m.speed) * m.rx) * w;
+        c.y = (m.cy + Math.sin(t * m.speed) * m.ry) * hgt;
       }
     });
   }
@@ -278,7 +295,7 @@
             rigId: rig.id
           });
 
-          if (rig.id === selectedRigId) {
+          if (rig.id === gameState.player.activeRigId) {
             lastRigTelemetry = { incidence: angleDeg, reflection: angleDeg };
           }
 
@@ -318,7 +335,7 @@
     });
 
     // Update Telemetry HUD
-    const selRig = heliostats.find((h) => h.id === selectedRigId);
+    const selRig = heliostats.find((h) => h.id === gameState.player.activeRigId);
     telRigEl.textContent = selRig ? selRig.label : 'None';
     telIncidenceEl.textContent =
       lastRigTelemetry.incidence !== null ? `${lastRigTelemetry.incidence.toFixed(1)}°` : '--°';
@@ -326,13 +343,14 @@
       lastRigTelemetry.reflection !== null ? `${lastRigTelemetry.reflection.toFixed(1)}°` : '--°';
     telFreqEl.textContent = activeFreq ? `${activeFreq.toFixed(1)} Hz` : '-- Hz';
 
-    if (allCharged && !levelCompleted) {
-      levelCompleted = true;
+    if (allCharged && !gameState.progress.levelCompleted) {
+      gameState.progress.levelCompleted = true;
+      gameState.progress.completedLevels.add(gameState.progress.currentLevelIdx);
       window.workshopAudio.playLevelCompleteChord();
-      const lvl = window.WORKSHOP_LEVELS[currentLevelIdx];
+      const lvl = window.WORKSHOP_LEVELS[gameState.progress.currentLevelIdx];
       completeTitleEl.textContent = `${lvl.code}: ${lvl.title} Complete!`;
       completeDescEl.textContent =
-        currentLevelIdx === window.WORKSHOP_LEVELS.length - 1
+        gameState.progress.currentLevelIdx === window.WORKSHOP_LEVELS.length - 1
           ? 'You mastered every experiment in the HelioAcoustica Workshop!'
           : 'All solar collectors reached 100% harmonic resonance.';
       completeOverlay.classList.remove('hidden');
@@ -446,7 +464,7 @@
       ctx.lineTo(gx + Math.cos(a) * 26, gy + Math.sin(a) * 26);
       ctx.stroke();
     }
-    const needleAngle = -Math.PI * 0.5 + Math.sin(simTime * 1.5) * 0.35;
+    const needleAngle = -Math.PI * 0.5 + Math.sin(gameState.collectorMovement.simTime * 1.5) * 0.35;
     ctx.strokeStyle = 'rgba(245, 176, 65, 0.65)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -640,7 +658,7 @@
   function drawHeliostats(w, hgt) {
     heliostats.forEach((rig) => {
       const ep = getHeliostatEndpoints(rig, w, hgt);
-      const isSelected = rig.id === selectedRigId;
+      const isSelected = rig.id === gameState.player.activeRigId;
 
       // Selection ring
       if (isSelected) {
@@ -700,24 +718,38 @@
   function loop(now) {
     const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
     lastFrameTime = now;
-    simTime += dt;
+    gameState.collectorMovement.simTime += dt;
 
-    // Keyboard rotation
-    if (selectedRigId && !levelCompleted) {
-      const rig = heliostats.find((h) => h.id === selectedRigId);
-      if (rig) {
+    // Keyboard rotation with angular velocity & friction
+    if (gameState.player.activeRigId && !gameState.progress.levelCompleted) {
+      const rig = heliostats.find((h) => h.id === gameState.player.activeRigId);
+      const mState = rig ? gameState.mirrorAngles[rig.id] : null;
+      if (rig && mState) {
         const fine = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight');
-        const rotSpeed = (fine ? 0.45 : 1.4) * dt;
+        const accel = fine ? 0.12 : 0.35;
         if (keysDown.has('ArrowLeft') || keysDown.has('KeyA')) {
-          rig.angle -= rotSpeed;
+          mState.angularVelocity -= accel;
           window.workshopAudio.playTick();
         }
         if (keysDown.has('ArrowRight') || keysDown.has('KeyD')) {
-          rig.angle += rotSpeed;
+          mState.angularVelocity += accel;
           window.workshopAudio.playTick();
         }
       }
     }
+
+    // Apply rotational friction to all heliostat rigs
+    heliostats.forEach((rig) => {
+      const mState = gameState.mirrorAngles[rig.id];
+      if (!mState) return;
+      if (Math.abs(mState.angularVelocity) > 0.0005) {
+        rig.angle += mState.angularVelocity * dt;
+        mState.angle = rig.angle;
+        mState.angularVelocity *= mState.friction;
+      } else {
+        mState.angularVelocity = 0;
+      }
+    });
 
     const { w, h: hgt } = getStageSize();
     ctx.clearRect(0, 0, w, hgt);
@@ -760,20 +792,27 @@
     }
 
     if (bestRig) {
-      selectedRigId = bestRig.id;
+      gameState.player.activeRigId = bestRig.id;
       isDragging = true;
       canvas.setPointerCapture(e.pointerId);
     }
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (!isDragging || !selectedRigId || levelCompleted) return;
-    const rig = heliostats.find((h) => h.id === selectedRigId);
+    const pos = getPointerPos(e);
+    gameState.player.x = pos.x;
+    gameState.player.y = pos.y;
+
+    if (!isDragging || !gameState.player.activeRigId || gameState.progress.levelCompleted) return;
+    const rig = heliostats.find((h) => h.id === gameState.player.activeRigId);
     if (!rig) return;
 
-    const pos = getPointerPos(e);
     const { w, h: hgt } = getStageSize();
     rig.angle = Math.atan2(pos.y - rig.y * hgt, pos.x - rig.x * w);
+    if (gameState.mirrorAngles[rig.id]) {
+      gameState.mirrorAngles[rig.id].angle = rig.angle;
+      gameState.mirrorAngles[rig.id].angularVelocity = 0;
+    }
     window.workshopAudio.playTick();
   });
 
@@ -786,10 +825,13 @@
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (!selectedRigId || levelCompleted) return;
-    const rig = heliostats.find((h) => h.id === selectedRigId);
+    if (!gameState.player.activeRigId || gameState.progress.levelCompleted) return;
+    const rig = heliostats.find((h) => h.id === gameState.player.activeRigId);
     if (!rig) return;
     rig.angle += (e.deltaY > 0 ? 1 : -1) * 0.03;
+    if (gameState.mirrorAngles[rig.id]) {
+      gameState.mirrorAngles[rig.id].angle = rig.angle;
+    }
     window.workshopAudio.playTick();
   }, { passive: false });
 
@@ -797,23 +839,23 @@
     keysDown.add(e.code);
     if (e.code === 'Tab' && heliostats.length > 0) {
       e.preventDefault();
-      const idx = heliostats.findIndex((h) => h.id === selectedRigId);
-      selectedRigId = heliostats[(idx + 1) % heliostats.length].id;
+      const idx = heliostats.findIndex((h) => h.id === gameState.player.activeRigId);
+      gameState.player.activeRigId = heliostats[(idx + 1) % heliostats.length].id;
     } else if (e.code.startsWith('Digit')) {
       const num = parseInt(e.code.replace('Digit', ''), 10);
       if (num >= 1 && num <= heliostats.length) {
-        selectedRigId = heliostats[num - 1].id;
+        gameState.player.activeRigId = heliostats[num - 1].id;
       }
     }
   });
   window.addEventListener('keyup', (e) => keysDown.delete(e.code));
 
   // HUD & Modal Events
-  prevLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx - 1));
-  nextLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx + 1));
-  resetLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx));
-  replayBtn.addEventListener('click', () => loadLevel(currentLevelIdx));
-  nextExpBtn.addEventListener('click', () => loadLevel(currentLevelIdx + 1));
+  prevLevelBtn.addEventListener('click', () => loadLevel(gameState.progress.currentLevelIdx - 1));
+  nextLevelBtn.addEventListener('click', () => loadLevel(gameState.progress.currentLevelIdx + 1));
+  resetLevelBtn.addEventListener('click', () => loadLevel(gameState.progress.currentLevelIdx));
+  replayBtn.addEventListener('click', () => loadLevel(gameState.progress.currentLevelIdx));
+  nextExpBtn.addEventListener('click', () => loadLevel(gameState.progress.currentLevelIdx + 1));
 
   toggleGuidesBtn.addEventListener('click', () => {
     showGuides = !showGuides;
