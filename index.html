@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HelioAcoustica — Educational Acoustic &amp; Heliostat Workshop</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Workshop HUD -->
+    <header class="workshop-hud">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">☀</span>
+        <div>
+          <h1>HelioAcoustica</h1>
+          <p class="subtitle">Acoustic &amp; Heliostat Optics Workshop</p>
+        </div>
+      </div>
+
+      <div class="level-controls">
+        <button id="prev-level-btn" class="btn btn-icon" title="Previous Experiment" aria-label="Previous Experiment">◀</button>
+        <div class="level-badge">
+          <span id="level-number">EXP 01</span>
+          <span id="level-title">Law of Reflection</span>
+        </div>
+        <button id="next-level-btn" class="btn btn-icon" title="Next Experiment" aria-label="Next Experiment">▶</button>
+      </div>
+
+      <div class="hud-actions">
+        <button id="toggle-guides-btn" class="btn btn-secondary active" title="Toggle Optical Normal & Angle Guides">
+          <span class="dot"></span> Guides
+        </button>
+        <button id="toggle-audio-btn" class="btn btn-secondary" title="Toggle Acoustic Synthesizer">
+          🔊 Audio: <span id="audio-state">ON</span>
+        </button>
+        <button id="notes-btn" class="btn btn-primary" title="Open Workshop Physics Notes">
+          📘 Workshop Notes
+        </button>
+        <button id="reset-level-btn" class="btn btn-secondary" title="Reset Experiment">
+          ↺ Reset
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Interactive Canvas Area -->
+    <main class="workshop-stage">
+      <canvas id="workshop-canvas"></canvas>
+
+      <!-- Floating Telemetry Panel -->
+      <aside class="telemetry-panel" aria-live="polite">
+        <div class="telemetry-row">
+          <span class="label">Selected Rig</span>
+          <span id="tel-rig" class="value">None</span>
+        </div>
+        <div class="telemetry-row">
+          <span class="label">Incidence (θᵢ)</span>
+          <span id="tel-incidence" class="value">--°</span>
+        </div>
+        <div class="telemetry-row">
+          <span class="label">Reflection (θᵣ)</span>
+          <span id="tel-reflection" class="value">--°</span>
+        </div>
+        <div class="telemetry-row">
+          <span class="label">Resonance</span>
+          <span id="tel-freq" class="value">-- Hz</span>
+        </div>
+      </aside>
+
+      <!-- Experiment Objective Banner -->
+      <div class="objective-banner">
+        <span id="objective-text">Rotate the heliostat mirror to illuminate the solar collector.</span>
+        <div class="collector-progress-wrap" id="collector-progress-list"></div>
+      </div>
+
+      <!-- Level Complete Overlay -->
+      <div id="complete-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="overlay-card">
+          <div class="resonance-badge">✨ Harmonic Resonance Achieved</div>
+          <h2 id="complete-title">Experiment Complete!</h2>
+          <p id="complete-desc">You aligned the heliostat rigs and charged all solar collectors.</p>
+          <div class="overlay-actions">
+            <button id="replay-btn" class="btn btn-secondary">Replay</button>
+            <button id="next-exp-btn" class="btn btn-primary">Next Experiment ▶</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Educational Workshop Notes Modal -->
+      <div id="notes-modal" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="overlay-card notes-card">
+          <button id="close-notes-btn" class="close-btn" aria-label="Close Notes">✕</button>
+          <h2>📘 Workshop Physics &amp; Acoustics Notes</h2>
+          <div class="notes-grid">
+            <section>
+              <h3>1. The Law of Reflection</h3>
+              <p>
+                When a ray of sunlight strikes a heliostat mirror, the angle of incidence
+                (<strong>θᵢ</strong>) equals the angle of reflection (<strong>θᵣ</strong>),
+                both measured from the <strong>surface normal</strong> (the dashed perpendicular line).
+              </p>
+              <p class="formula">θᵢ = θᵣ</p>
+            </section>
+            <section>
+              <h3>2. Heliostat Tracking</h3>
+              <p>
+                In real-world solar power towers, computer-controlled heliostats continuously
+                rotate to keep reflected sunlight focused on a central receiver as the sun or
+                target moves. Here, you act as the manual controller!
+              </p>
+            </section>
+            <section>
+              <h3>3. Acoustic Resonance</h3>
+              <p>
+                Each solar collector in this workshop is tuned to a specific harmonic frequency
+                (e.g., <strong>220 Hz</strong>, <strong>330 Hz</strong>, <strong>440 Hz</strong>).
+                When illuminated, it converts optical energy into acoustic resonance—listen for
+                the pure harmonic chord when all collectors are charged!
+              </p>
+            </section>
+            <section>
+              <h3>4. Controls</h3>
+              <ul>
+                <li><strong>Click &amp; Drag</strong> a heliostat mirror or its brass handle to rotate it.</li>
+                <li><strong>Mouse Wheel</strong> over a selected rig for fine angle adjustments.</li>
+                <li><strong>A / D</strong> or <strong>← / →</strong> keys to rotate the selected rig.</li>
+              </ul>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="levels.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

@@ -1,0 +1,704 @@
+(() => {
+  const canvas = document.getElementById('workshop-canvas');
+  const ctx = canvas.getContext('2d');
+
+  // UI Elements
+  const levelNumberEl = document.getElementById('level-number');
+  const levelTitleEl = document.getElementById('level-title');
+  const objectiveTextEl = document.getElementById('objective-text');
+  const collectorProgressListEl = document.getElementById('collector-progress-list');
+
+  const telRigEl = document.getElementById('tel-rig');
+  const telIncidenceEl = document.getElementById('tel-incidence');
+  const telReflectionEl = document.getElementById('tel-reflection');
+  const telFreqEl = document.getElementById('tel-freq');
+
+  const prevLevelBtn = document.getElementById('prev-level-btn');
+  const nextLevelBtn = document.getElementById('next-level-btn');
+  const toggleGuidesBtn = document.getElementById('toggle-guides-btn');
+  const toggleAudioBtn = document.getElementById('toggle-audio-btn');
+  const audioStateEl = document.getElementById('audio-state');
+  const resetLevelBtn = document.getElementById('reset-level-btn');
+
+  const completeOverlay = document.getElementById('complete-overlay');
+  const completeTitleEl = document.getElementById('complete-title');
+  const completeDescEl = document.getElementById('complete-desc');
+  const replayBtn = document.getElementById('replay-btn');
+  const nextExpBtn = document.getElementById('next-exp-btn');
+
+  const notesModal = document.getElementById('notes-modal');
+  const notesBtn = document.getElementById('notes-btn');
+  const closeNotesBtn = document.getElementById('close-notes-btn');
+
+  // State
+  let currentLevelIdx = 0;
+  let showGuides = true;
+  let audioEnabled = true;
+  let levelCompleted = false;
+  let simTime = 0;
+  let lastFrameTime = performance.now();
+
+  let heliostats = [];
+  let collectors = [];
+  let baffles = [];
+  let suns = [];
+
+  let selectedRigId = null;
+  let isDragging = false;
+  let keysDown = new Set();
+
+  // Telemetry snapshot for selected rig
+  let lastRigTelemetry = { incidence: null, reflection: null };
+
+  function resizeCanvas() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function getStageSize() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    return { w: rect.width, h: rect.height };
+  }
+
+  function loadLevel(idx) {
+    currentLevelIdx = (idx + window.WORKSHOP_LEVELS.length) % window.WORKSHOP_LEVELS.length;
+    const lvl = window.WORKSHOP_LEVELS[currentLevelIdx];
+
+    window.workshopAudio.stopAllVoices();
+    levelCompleted = false;
+    completeOverlay.classList.add('hidden');
+    simTime = 0;
+
+    levelNumberEl.textContent = lvl.code;
+    levelTitleEl.textContent = lvl.title;
+    objectiveTextEl.textContent = lvl.objective;
+
+    suns = [lvl.sun, ...(lvl.extraSuns || [])].map((s) => ({ ...s }));
+    heliostats = lvl.heliostats.map((h) => ({ ...h }));
+    collectors = lvl.collectors.map((c) => ({
+      ...c,
+      charge: 0,
+      isLit: false,
+      x: 0,
+      y: 0,
+      ripplePhase: 0
+    }));
+    baffles = (lvl.baffles || []).map((b) => ({ ...b }));
+
+    selectedRigId = heliostats.length > 0 ? heliostats[0].id : null;
+    updateCollectorPills();
+  }
+
+  function updateCollectorPills() {
+    collectorProgressListEl.innerHTML = '';
+    collectors.forEach((c) => {
+      const pill = document.createElement('div');
+      pill.className = 'collector-pill' + (c.charge >= 100 ? ' charged' : '');
+      pill.id = `pill-${c.id}`;
+      pill.textContent = `${c.label}: ${Math.round(c.charge)}%`;
+      collectorProgressListEl.appendChild(pill);
+    });
+  }
+
+  // Geometry Helpers
+  function getHeliostatEndpoints(h, w, hgt) {
+    const cx = h.x * w;
+    const cy = h.y * hgt;
+    const half = h.length / 2;
+    const dx = Math.cos(h.angle) * half;
+    const dy = Math.sin(h.angle) * half;
+    return {
+      cx,
+      cy,
+      x1: cx - dx,
+      y1: cy - dy,
+      x2: cx + dx,
+      y2: cy + dy,
+      nx: -Math.sin(h.angle),
+      ny: Math.cos(h.angle)
+    };
+  }
+
+  function intersectRaySegment(ox, oy, dx, dy, x1, y1, x2, y2) {
+    const sx = x2 - x1;
+    const sy = y2 - y1;
+    const denom = dx * sy - dy * sx;
+    if (Math.abs(denom) < 1e-7) return null;
+
+    const qpx = x1 - ox;
+    const qpy = y1 - oy;
+    const t = (qpx * sy - qpy * sx) / denom;
+    const u = (qpx * dy - qpy * dx) / denom;
+
+    if (t > 0.5 && u >= 0 && u <= 1) {
+      return { t, u, x: ox + t * dx, y: oy + t * dy };
+    }
+    return null;
+  }
+
+  function intersectRayCircle(ox, oy, dx, dy, cx, cy, r) {
+    const fx = ox - cx;
+    const fy = oy - cy;
+    const a = dx * dx + dy * dy;
+    const b = 2 * (fx * dx + fy * dy);
+    const c = fx * fx + fy * fy - r * r;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return null;
+
+    const sqrtDisc = Math.sqrt(disc);
+    const t1 = (-b - sqrtDisc) / (2 * a);
+    const t2 = (-b + sqrtDisc) / (2 * a);
+    const t = t1 > 0.5 ? t1 : t2 > 0.5 ? t2 : null;
+    if (t === null) return null;
+
+    return { t, x: ox + t * dx, y: oy + t * dy };
+  }
+
+  function updateCollectors(dt, w, hgt) {
+    collectors.forEach((c) => {
+      c.isLit = false;
+      const m = c.motion;
+      if (m.type === 'static') {
+        c.x = m.x * w;
+        c.y = m.y * hgt;
+      } else if (m.type === 'linear') {
+        const t = 0.5 + 0.5 * Math.sin(simTime * m.speed * Math.PI);
+        c.x = (m.x1 + (m.x2 - m.x1) * t) * w;
+        c.y = (m.y1 + (m.y2 - m.y1) * t) * hgt;
+      } else if (m.type === 'pendulum') {
+        const theta = Math.sin(simTime * m.speed) * m.amplitude;
+        const len = m.length * Math.min(w, hgt);
+        c.x = m.cx * w + Math.sin(theta) * len;
+        c.y = m.cy * hgt + Math.cos(theta) * len;
+      } else if (m.type === 'orbit') {
+        c.x = (m.cx + Math.cos(simTime * m.speed) * m.rx) * w;
+        c.y = (m.cy + Math.sin(simTime * m.speed) * m.ry) * hgt;
+      }
+    });
+  }
+
+  function traceAllRays(w, hgt) {
+    const segments = [];
+    const reflections = [];
+    lastRigTelemetry = { incidence: null, reflection: null };
+
+    suns.forEach((sun) => {
+      let ox = sun.x * w;
+      let oy = sun.y * hgt;
+      let dx = Math.cos(sun.angle);
+      let dy = Math.sin(sun.angle);
+
+      for (let bounce = 0; bounce < 8; bounce++) {
+        let closest = null;
+        let hitType = null;
+        let hitObj = null;
+
+        // Check heliostats
+        for (const rig of heliostats) {
+          const ep = getHeliostatEndpoints(rig, w, hgt);
+          const hit = intersectRaySegment(ox, oy, dx, dy, ep.x1, ep.y1, ep.x2, ep.y2);
+          if (hit && (!closest || hit.t < closest.t)) {
+            closest = hit;
+            hitType = 'heliostat';
+            hitObj = { rig, ep };
+          }
+        }
+
+        // Check baffles
+        for (const b of baffles) {
+          const hit = intersectRaySegment(
+            ox,
+            oy,
+            dx,
+            dy,
+            b.x1 * w,
+            b.y1 * hgt,
+            b.x2 * w,
+            b.y2 * hgt
+          );
+          if (hit && (!closest || hit.t < closest.t)) {
+            closest = hit;
+            hitType = 'baffle';
+          }
+        }
+
+        // Check collectors
+        for (const c of collectors) {
+          const hit = intersectRayCircle(ox, oy, dx, dy, c.x, c.y, c.radius);
+          if (hit && (!closest || hit.t < closest.t)) {
+            closest = hit;
+            hitType = 'collector';
+            hitObj = c;
+          }
+        }
+
+        if (!closest) {
+          // Extend to edge of screen
+          const farT = Math.max(w, hgt) * 1.5;
+          segments.push({ x1: ox, y1: oy, x2: ox + dx * farT, y2: oy + dy * farT, bounce });
+          break;
+        }
+
+        segments.push({ x1: ox, y1: oy, x2: closest.x, y2: closest.y, bounce });
+
+        if (hitType === 'baffle') {
+          break;
+        } else if (hitType === 'collector') {
+          hitObj.isLit = true;
+          break;
+        } else if (hitType === 'heliostat') {
+          const { rig, ep } = hitObj;
+          let nx = ep.nx;
+          let ny = ep.ny;
+          // Ensure normal faces incoming ray
+          if (dx * nx + dy * ny > 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+          const dot = dx * nx + dy * ny;
+          const rx = dx - 2 * dot * nx;
+          const ry = dy - 2 * dot * ny;
+
+          const cosTheta = Math.min(1, Math.max(-1, -dot));
+          const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
+
+          reflections.push({
+            x: closest.x,
+            y: closest.y,
+            nx,
+            ny,
+            inDx: -dx,
+            inDy: -dy,
+            outDx: rx,
+            outDy: ry,
+            angleDeg,
+            rigId: rig.id
+          });
+
+          if (rig.id === selectedRigId) {
+            lastRigTelemetry = { incidence: angleDeg, reflection: angleDeg };
+          }
+
+          ox = closest.x + rx * 0.5;
+          oy = closest.y + ry * 0.5;
+          dx = rx;
+          dy = ry;
+        }
+      }
+    });
+
+    return { segments, reflections };
+  }
+
+  function updateChargingAndAudio(dt) {
+    let allCharged = collectors.length > 0;
+    let activeFreq = null;
+
+    collectors.forEach((c) => {
+      if (c.isLit) {
+        c.charge = Math.min(100, c.charge + dt * 38);
+        c.ripplePhase += dt * 5;
+        activeFreq = c.freq;
+      } else {
+        c.charge = Math.max(0, c.charge - dt * 14);
+      }
+
+      if (c.charge < 100) allCharged = false;
+
+      window.workshopAudio.updateCollectorVoice(c.id, c.freq, c.isLit, c.charge / 100);
+
+      const pill = document.getElementById(`pill-${c.id}`);
+      if (pill) {
+        pill.textContent = `${c.label}: ${Math.round(c.charge)}%`;
+        pill.className = 'collector-pill' + (c.charge >= 100 ? ' charged' : '');
+      }
+    });
+
+    // Update Telemetry HUD
+    const selRig = heliostats.find((h) => h.id === selectedRigId);
+    telRigEl.textContent = selRig ? selRig.label : 'None';
+    telIncidenceEl.textContent =
+      lastRigTelemetry.incidence !== null ? `${lastRigTelemetry.incidence.toFixed(1)}°` : '--°';
+    telReflectionEl.textContent =
+      lastRigTelemetry.reflection !== null ? `${lastRigTelemetry.reflection.toFixed(1)}°` : '--°';
+    telFreqEl.textContent = activeFreq ? `${activeFreq.toFixed(1)} Hz` : '-- Hz';
+
+    if (allCharged && !levelCompleted) {
+      levelCompleted = true;
+      window.workshopAudio.playLevelCompleteChord();
+      const lvl = window.WORKSHOP_LEVELS[currentLevelIdx];
+      completeTitleEl.textContent = `${lvl.code}: ${lvl.title} Complete!`;
+      completeDescEl.textContent =
+        currentLevelIdx === window.WORKSHOP_LEVELS.length - 1
+          ? 'You mastered every experiment in the HelioAcoustica Workshop!'
+          : 'All solar collectors reached 100% harmonic resonance.';
+      completeOverlay.classList.remove('hidden');
+    }
+  }
+
+  // Rendering
+  function drawGrid(w, hgt) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+    ctx.lineWidth = 1;
+    const step = 40;
+    ctx.beginPath();
+    for (let x = 0; x < w; x += step) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, hgt);
+    }
+    for (let y = 0; y < hgt; y += step) {
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+    }
+    ctx.stroke();
+  }
+
+  function drawSuns(w, hgt) {
+    suns.forEach((sun) => {
+      const sx = sun.x * w;
+      const sy = sun.y * hgt;
+
+      const grad = ctx.createRadialGradient(sx, sy, 4, sx, sy, 36);
+      grad.addColorStop(0, '#fff7d6');
+      grad.addColorStop(0.4, '#f5b041');
+      grad.addColorStop(1, 'rgba(245, 176, 65, 0)');
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 36, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff3c4';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function drawBaffles(w, hgt) {
+    baffles.forEach((b) => {
+      const x1 = b.x1 * w;
+      const y1 = b.y1 * hgt;
+      const x2 = b.x2 * w;
+      const y2 = b.y2 * hgt;
+
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    });
+  }
+
+  function drawCollectorTracks(w, hgt) {
+    collectors.forEach((c) => {
+      const m = c.motion;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 6]);
+      if (m.type === 'linear') {
+        ctx.beginPath();
+        ctx.moveTo(m.x1 * w, m.y1 * hgt);
+        ctx.lineTo(m.x2 * w, m.y2 * hgt);
+        ctx.stroke();
+      } else if (m.type === 'pendulum') {
+        ctx.beginPath();
+        ctx.moveTo(m.cx * w, m.cy * hgt);
+        ctx.lineTo(c.x, c.y);
+        ctx.stroke();
+      } else if (m.type === 'orbit') {
+        ctx.beginPath();
+        ctx.ellipse(m.cx * w, m.cy * hgt, m.rx * w, m.ry * hgt, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    });
+  }
+
+  function drawCollectors() {
+    collectors.forEach((c) => {
+      // Acoustic resonance ripples when lit
+      if (c.isLit) {
+        for (let i = 0; i < 3; i++) {
+          const p = (c.ripplePhase + i * 0.33) % 1;
+          ctx.strokeStyle = `rgba(72, 201, 176, ${(1 - p) * 0.45})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, c.radius + p * 38, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Base circle
+      ctx.fillStyle = c.isLit ? '#1d4e4f' : '#1e293b';
+      ctx.strokeStyle = c.charge >= 100 ? '#48c9b0' : c.isLit ? '#f5b041' : '#64748b';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Charge arc
+      if (c.charge > 0) {
+        ctx.strokeStyle = '#48c9b0';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(
+          c.x,
+          c.y,
+          c.radius + 6,
+          -Math.PI / 2,
+          -Math.PI / 2 + (Math.PI * 2 * c.charge) / 100
+        );
+        ctx.stroke();
+      }
+
+      // Frequency label
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '600 11px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${Math.round(c.freq)}Hz`, c.x, c.y + 4);
+    });
+  }
+
+  function drawRays(segments) {
+    segments.forEach((seg) => {
+      // Outer glow
+      ctx.strokeStyle = 'rgba(245, 176, 65, 0.25)';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+
+      // Core beam
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+    });
+  }
+
+  function drawGuides(reflections) {
+    if (!showGuides) return;
+    reflections.forEach((ref) => {
+      // Normal vector
+      ctx.strokeStyle = 'rgba(72, 201, 176, 0.65)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(ref.x, ref.y);
+      ctx.lineTo(ref.x + ref.nx * 55, ref.y + ref.ny * 55);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Angle label
+      ctx.fillStyle = '#a3efe0';
+      ctx.font = '11px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        `θ=${ref.angleDeg.toFixed(0)}°`,
+        ref.x + ref.nx * 68,
+        ref.y + ref.ny * 68
+      );
+    });
+  }
+
+  function drawHeliostats(w, hgt) {
+    heliostats.forEach((rig) => {
+      const ep = getHeliostatEndpoints(rig, w, hgt);
+      const isSelected = rig.id === selectedRigId;
+
+      // Selection ring
+      if (isSelected) {
+        ctx.strokeStyle = 'rgba(245, 176, 65, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.arc(ep.cx, ep.cy, rig.length * 0.58, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Mirror backing (brass)
+      ctx.strokeStyle = isSelected ? '#f5b041' : '#b88b4a';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ep.x1, ep.y1);
+      ctx.lineTo(ep.x2, ep.y2);
+      ctx.stroke();
+
+      // Mirror reflective surface
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ep.x1, ep.y1);
+      ctx.lineTo(ep.x2, ep.y2);
+      ctx.stroke();
+
+      // Center pivot
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#f5b041';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ep.cx, ep.cy, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Label
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 11px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(rig.label, ep.cx, ep.cy + 24);
+    });
+  }
+
+  // Main Loop
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+    lastFrameTime = now;
+    simTime += dt;
+
+    // Keyboard rotation
+    if (selectedRigId && !levelCompleted) {
+      const rig = heliostats.find((h) => h.id === selectedRigId);
+      if (rig) {
+        const rotSpeed = 1.4 * dt;
+        if (keysDown.has('ArrowLeft') || keysDown.has('KeyA')) {
+          rig.angle -= rotSpeed;
+          window.workshopAudio.playTick();
+        }
+        if (keysDown.has('ArrowRight') || keysDown.has('KeyD')) {
+          rig.angle += rotSpeed;
+          window.workshopAudio.playTick();
+        }
+      }
+    }
+
+    const { w, h: hgt } = getStageSize();
+    ctx.clearRect(0, 0, w, hgt);
+
+    updateCollectors(dt, w, hgt);
+    const { segments, reflections } = traceAllRays(w, hgt);
+    updateChargingAndAudio(dt);
+
+    drawGrid(w, hgt);
+    drawCollectorTracks(w, hgt);
+    drawBaffles(w, hgt);
+    drawRays(segments);
+    drawGuides(reflections);
+    drawSuns(w, hgt);
+    drawCollectors();
+    drawHeliostats(w, hgt);
+
+    requestAnimationFrame(loop);
+  }
+
+  // Input Handlers
+  function getPointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    window.workshopAudio.resume();
+    const pos = getPointerPos(e);
+    const { w, h: hgt } = getStageSize();
+
+    let bestRig = null;
+    let bestDist = 75;
+    for (const rig of heliostats) {
+      const d = Math.hypot(pos.x - rig.x * w, pos.y - rig.y * hgt);
+      if (d < bestDist) {
+        bestDist = d;
+        bestRig = rig;
+      }
+    }
+
+    if (bestRig) {
+      selectedRigId = bestRig.id;
+      isDragging = true;
+      canvas.setPointerCapture(e.pointerId);
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!isDragging || !selectedRigId || levelCompleted) return;
+    const rig = heliostats.find((h) => h.id === selectedRigId);
+    if (!rig) return;
+
+    const pos = getPointerPos(e);
+    const { w, h: hgt } = getStageSize();
+    rig.angle = Math.atan2(pos.y - rig.y * hgt, pos.x - rig.x * w);
+    window.workshopAudio.playTick();
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    isDragging = false;
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (!selectedRigId || levelCompleted) return;
+    const rig = heliostats.find((h) => h.id === selectedRigId);
+    if (!rig) return;
+    rig.angle += (e.deltaY > 0 ? 1 : -1) * 0.03;
+    window.workshopAudio.playTick();
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => keysDown.add(e.code));
+  window.addEventListener('keyup', (e) => keysDown.delete(e.code));
+
+  // HUD & Modal Events
+  prevLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx - 1));
+  nextLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx + 1));
+  resetLevelBtn.addEventListener('click', () => loadLevel(currentLevelIdx));
+  replayBtn.addEventListener('click', () => loadLevel(currentLevelIdx));
+  nextExpBtn.addEventListener('click', () => loadLevel(currentLevelIdx + 1));
+
+  toggleGuidesBtn.addEventListener('click', () => {
+    showGuides = !showGuides;
+    toggleGuidesBtn.classList.toggle('active', showGuides);
+  });
+
+  toggleAudioBtn.addEventListener('click', () => {
+    window.workshopAudio.resume();
+    audioEnabled = !audioEnabled;
+    window.workshopAudio.setEnabled(audioEnabled);
+    audioStateEl.textContent = audioEnabled ? 'ON' : 'OFF';
+  });
+
+  notesBtn.addEventListener('click', () => notesModal.classList.remove('hidden'));
+  closeNotesBtn.addEventListener('click', () => notesModal.classList.add('hidden'));
+  notesModal.addEventListener('click', (e) => {
+    if (e.target === notesModal) notesModal.classList.add('hidden');
+  });
+
+  window.addEventListener('resize', resizeCanvas);
+
+  // Boot
+  resizeCanvas();
+  loadLevel(0);
+  requestAnimationFrame(loop);
+})();
