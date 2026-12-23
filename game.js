@@ -706,7 +706,8 @@
     if (selectedRigId && !levelCompleted) {
       const rig = heliostats.find((h) => h.id === selectedRigId);
       if (rig) {
-        const rotSpeed = 1.4 * dt;
+        const fine = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight');
+        const rotSpeed = (fine ? 0.45 : 1.4) * dt;
         if (keysDown.has('ArrowLeft') || keysDown.has('KeyA')) {
           rig.angle -= rotSpeed;
           window.workshopAudio.playTick();
@@ -792,7 +793,19 @@
     window.workshopAudio.playTick();
   }, { passive: false });
 
-  window.addEventListener('keydown', (e) => keysDown.add(e.code));
+  window.addEventListener('keydown', (e) => {
+    keysDown.add(e.code);
+    if (e.code === 'Tab' && heliostats.length > 0) {
+      e.preventDefault();
+      const idx = heliostats.findIndex((h) => h.id === selectedRigId);
+      selectedRigId = heliostats[(idx + 1) % heliostats.length].id;
+    } else if (e.code.startsWith('Digit')) {
+      const num = parseInt(e.code.replace('Digit', ''), 10);
+      if (num >= 1 && num <= heliostats.length) {
+        selectedRigId = heliostats[num - 1].id;
+      }
+    }
+  });
   window.addEventListener('keyup', (e) => keysDown.delete(e.code));
 
   // HUD & Modal Events
