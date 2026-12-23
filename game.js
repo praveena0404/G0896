@@ -402,9 +402,61 @@
     }
     ctx.stroke();
 
-    // 4. Fixed Acoustic Workshop Watermark (bottom-left)
+    // 4. Acoustic Soundboards (mounted left & right background panels)
+    const sbW = 46;
+    const sbH = Math.min(220, hgt * 0.36);
+    const sbY = hgt * 0.5 - sbH * 0.5;
+    [pad + 10, w - pad - 10 - sbW].forEach((sbX) => {
+      ctx.fillStyle = 'rgba(139, 90, 43, 0.16)';
+      ctx.strokeStyle = 'rgba(184, 139, 74, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(sbX, sbY, sbW, sbH);
+      ctx.strokeRect(sbX, sbY, sbW, sbH);
+
+      // Acoustic soundhole & resonance ribs
+      ctx.strokeStyle = 'rgba(184, 139, 74, 0.22)';
+      ctx.beginPath();
+      ctx.arc(sbX + sbW * 0.5, sbY + sbH * 0.5, 11, 0, Math.PI * 2);
+      ctx.stroke();
+
+      for (let i = 1; i <= 3; i++) {
+        const ribY = sbY + (sbH * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(sbX + 6, ribY);
+        ctx.lineTo(sbX + sbW - 6, ribY);
+        ctx.stroke();
+      }
+    });
+
+    // 5. Mechanical Equipment: Analog Acoustic Gauge (bottom-right)
+    const gx = w - pad - 54;
+    const gy = hgt - pad - 54;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.7)';
+    ctx.strokeStyle = 'rgba(184, 139, 74, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(gx, gy, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Gauge ticks & needle
+    for (let a = -Math.PI * 0.75; a <= Math.PI * 0.75; a += Math.PI * 0.25) {
+      ctx.beginPath();
+      ctx.moveTo(gx + Math.cos(a) * 21, gy + Math.sin(a) * 21);
+      ctx.lineTo(gx + Math.cos(a) * 26, gy + Math.sin(a) * 26);
+      ctx.stroke();
+    }
+    const needleAngle = -Math.PI * 0.5 + Math.sin(simTime * 1.5) * 0.35;
+    ctx.strokeStyle = 'rgba(245, 176, 65, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + Math.cos(needleAngle) * 20, gy + Math.sin(needleAngle) * 20);
+    ctx.stroke();
+
+    // 6. Fixed Acoustic Workshop Watermark (bottom-left)
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
     ctx.font = '700 13px Consolas, monospace';
     ctx.textAlign = 'left';
     ctx.fillText('HELIOACOUSTICA // BENCH-01 // 2D OPTICS & RESONANCE', pad + 14, hgt - pad - 12);
@@ -497,6 +549,15 @@
           ctx.stroke();
         }
       }
+
+      // Collector platform carriage
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
+      ctx.strokeStyle = 'rgba(184, 139, 74, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.radius + 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
       // Base circle
       ctx.fillStyle = c.isLit ? '#1d4e4f' : '#1e293b';
@@ -591,6 +652,15 @@
         ctx.stroke();
         ctx.setLineDash([]);
       }
+
+      // Mechanical pedestal mount
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+      ctx.strokeStyle = 'rgba(184, 139, 74, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(ep.cx, ep.cy, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
       // Mirror backing (brass)
       ctx.strokeStyle = isSelected ? '#f5b041' : '#b88b4a';
